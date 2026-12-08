@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [v1.2.3] — 2026-12-08
+
+### 🇷🇺 Русский
+- **Фикс индикатора прогресса (>100%)**: перед отправкой формы на `/start_apply.htm` вызывается `showLoading()` без числового аргумента, чтобы не запускать второй параллельный таймер `LoadingTime()` в `popup.js` прошивки (прогресс теперь строго 0%–100%).
+- **Фикс дедлока `rc_service` при `service-event`**: при вызове из веб-интерфейса (`SPLITDNS_IN_SERVICE_EVENT=1`) перезапуск `service restart_dnsmasq` выполняется в отвязанном фоновом процессе после выхода из `service-event`, устраняя 15-секундное зависание и пропуск `restart_dnsmasq`.
+
+### 🇬🇧 English
+- **Loading progress bar fix (>100%)**: call argumentless `showLoading()` before submitting to `/start_apply.htm` so firmware `popup.js` does not run two concurrent `LoadingTime()` timers (progress now stays within 0%–100%).
+- **`service-event` `rc_service` deadlock fix**: when invoked from Web UI (`SPLITDNS_IN_SERVICE_EVENT=1`), detach `service restart_dnsmasq` into a background subshell after `dnsmasq --test` passes, eliminating the 15-second `rc` wait and skipped `restart_dnsmasq` event.
+
+---
+
 ## [v1.2.2] — 2026-12-08
 
 ### 🇷🇺 Русский

@@ -604,6 +604,27 @@ class TestTier1FeatureCoverage(unittest.TestCase):
         self.assertIn('update_status()', sh_content)
         self.assertIn('"profiles":', sh_content)
 
+    def test_v123_showloading_and_service_event_deadlock_fix(self):
+        """Verifies v1.2.3 fixes: argumentless showLoading() and detached dnsmasq restart inside service-event."""
+        asp_path = os.path.join(PROJECT_ROOT, "splitdns_page.asp")
+        with open(asp_path, "r", encoding="utf-8") as f:
+            asp_content = f.read()
+
+        self.assertIn("showLoading();", asp_content, "submitViaMerlinApi must call showLoading() without actionWait")
+        self.assertNotIn("showLoading(actionWait)", asp_content, "showLoading(actionWait) causes >100% double timer")
+
+        splitdns_sh_path = os.path.join(PROJECT_ROOT, "splitdns.sh")
+        with open(splitdns_sh_path, "r", encoding="utf-8") as f:
+            sh_content = f.read()
+
+        evt_match = re.search(r'handle_service_event\(\)\s*\{([\s\S]*?)\n\}', sh_content)
+        self.assertIsNotNone(evt_match, "handle_service_event() not found in splitdns.sh")
+        self.assertIn('export SPLITDNS_IN_SERVICE_EVENT="1"', evt_match.group(1))
+
+        restart_match = re.search(r'safe_restart_dnsmasq\(\)\s*\{([\s\S]*?)\n\}', sh_content)
+        self.assertIsNotNone(restart_match, "safe_restart_dnsmasq() not found in splitdns.sh")
+        self.assertIn('SPLITDNS_IN_SERVICE_EVENT', restart_match.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

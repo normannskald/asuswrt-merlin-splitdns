@@ -23,7 +23,7 @@ STATUS_FILE="/www/user/splitdns_status.htm"
 PAGE_SOURCE="$ADDON_DIR/splitdns_page.asp"
 LOCKFILE="/tmp/.splitdns_menutree.lock"
 GLOBAL_LOCK="/tmp/.splitdns_lock"
-VERSION="1.2.2"
+VERSION="1.2.3"
 GITHUB_REPO="normannskald/asuswrt-merlin-splitdns"
 RAW_URL="https://raw.githubusercontent.com/${GITHUB_REPO}/main"
 ROUTER_DOT_IP="127.0.1.1"
@@ -399,7 +399,16 @@ safe_restart_dnsmasq() {
 
     # Compound restart with 1-second watchdog self-healing
     if which service >/dev/null 2>&1; then
-        dnsmasq --test $test_opt && service restart_dnsmasq && (sleep 1; pidof dnsmasq >/dev/null 2>&1 || (sed -i '/dnsmasq_splitdns\.conf/d' "$DNSMASQ_ADD" 2>/dev/null && service restart_dnsmasq))
+        if [ "${SPLITDNS_IN_SERVICE_EVENT:-0}" = "1" ]; then
+            if dnsmasq --test $test_opt >/dev/null 2>&1; then
+                (sleep 1; service restart_dnsmasq && (sleep 1; pidof dnsmasq >/dev/null 2>&1 || (sed -i '/dnsmasq_splitdns\.conf/d' "$DNSMASQ_ADD" 2>/dev/null && service restart_dnsmasq))) >/dev/null 2>&1 &
+            else
+                log "ERROR: dnsmasq --test failed on $DNSMASQ_CONF. Refusing to restart."
+                return 1
+            fi
+        else
+            dnsmasq --test $test_opt && service restart_dnsmasq && (sleep 1; pidof dnsmasq >/dev/null 2>&1 || (sed -i '/dnsmasq_splitdns\.conf/d' "$DNSMASQ_ADD" 2>/dev/null && service restart_dnsmasq))
+        fi
     elif which killall >/dev/null 2>&1; then
         killall -HUP dnsmasq 2>/dev/null || true
     fi
@@ -877,6 +886,7 @@ cmd_status() {
 
 handle_service_event() {
     local evt="${2:-${1:-}}"
+    export SPLITDNS_IN_SERVICE_EVENT="1"
     case "$evt" in
         *check_update*)
             mkdir -p /www/user

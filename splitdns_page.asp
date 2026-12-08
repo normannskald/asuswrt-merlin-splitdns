@@ -253,7 +253,7 @@
                                                         <a class="hintstyle" href="javascript:void(0);" onclick="showHint('hint_version');"><span data-i18n="lbl_version">Версия аддона</span></a>
                                                     </th>
                                                     <td>
-                                                        <span id="ui_current_version" style="font-weight: bold; color: #FFFFFF;">v1.2.2</span>
+                                                        <span id="ui_current_version" style="font-weight: bold; color: #FFFFFF;">v1.2.3</span>
                                                         <span id="ui_update_badge" class="splitdns-badge" style="display: none;"></span>
                                                         <input type="button" class="button_gen" id="btn_check_update" value="Проверить обновление" data-i18n-val="btn_check_update" onclick="checkAddonUpdate();" style="margin-left: 10px;" />
                                                         <input type="button" class="button_gen" id="btn_do_update" value="Обновить" data-i18n-val="btn_do_update" onclick="runAddonUpdate();" style="margin-left: 6px; display: none;" />
@@ -703,7 +703,7 @@ var customRules = [];
 var dragSrcIndex = null;
 var authStartTs = Date.now();
 var autologoutMinutes = 0;
-var ADDON_VERSION = "1.2.2";
+var ADDON_VERSION = "1.2.3";
 var statusVersionSynced = false;
 var routerStatus = {
     version: ADDON_VERSION,
@@ -1550,8 +1550,8 @@ function submitViaMerlinApi(actionScript, actionWait, transientKeys, onComplete,
                 try { form.submit(); } catch (e) {}
             } else {
                 form.action = "/start_apply.htm";
-                if (typeof showLoading === "function" && actionWait >= 2) {
-                    try { showLoading(actionWait); } catch (e) {}
+                if (typeof showLoading === "function") {
+                    try { showLoading(); } catch (e) {}
                 }
                 try { form.submit(); } catch (e) {}
             }
