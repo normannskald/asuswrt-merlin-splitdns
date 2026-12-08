@@ -23,7 +23,7 @@ STATUS_FILE="/www/user/splitdns_status.htm"
 PAGE_SOURCE="$ADDON_DIR/splitdns_page.asp"
 LOCKFILE="/tmp/.splitdns_menutree.lock"
 GLOBAL_LOCK="/tmp/.splitdns_lock"
-VERSION="1.2.1"
+VERSION="1.2.2"
 GITHUB_REPO="normannskald/asuswrt-merlin-splitdns"
 RAW_URL="https://raw.githubusercontent.com/${GITHUB_REPO}/main"
 ROUTER_DOT_IP="127.0.1.1"
@@ -808,16 +808,20 @@ cmd_test_domain() {
 cmd_check_update() {
     local rem_ver=""
     if which curl >/dev/null 2>&1; then
-        rem_ver=$(curl -fsSL --connect-timeout 5 --max-time 10 "${RAW_URL}/splitdns.sh" 2>/dev/null | grep '^VERSION=' | head -n 1 | cut -d'"' -f2 || true)
+        rem_ver=$(curl -fsSL --connect-timeout 5 --max-time 10 "${RAW_URL}/splitdns.sh" 2>/dev/null | grep '^VERSION=' | head -n 1 | cut -d'"' -f2 | tr -cd '0-9.' || true)
     fi
 
-    local update_available="false"
-    if [ -n "$rem_ver" ] && [ "$rem_ver" != "$VERSION" ]; then
-        update_available="true"
+    if [ -n "$rem_ver" ]; then
+        local update_available="false"
+        if [ "$rem_ver" != "$VERSION" ]; then
+            update_available="true"
+        fi
+        printf '{"status": "ok", "current_version": "%s", "latest_version": "%s", "update_available": %s}\n' \
+            "$VERSION" "$rem_ver" "$update_available"
+    else
+        printf '{"status": "error", "current_version": "%s", "latest_version": "", "update_available": false, "error": "Repository unavailable or unreachable"}\n' \
+            "$VERSION"
     fi
-
-    printf '{"current_version": "%s", "latest_version": "%s", "update_available": %s}\n' \
-        "$VERSION" "${rem_ver:-$VERSION}" "$update_available"
 }
 
 cmd_update() {
@@ -840,6 +844,10 @@ cmd_update() {
         log "ERROR: Syntax check failed on update script."
         return 1
     }
+    grep -q "AS_SPLITDNS_UI_PAGE" "${tmp_up}/splitdns_page.asp" || {
+        log "ERROR: Missing UI marker in update page."
+        return 1
+    }
 
     # Backup configs
     cp -p "$CONF_FILE" "${tmp_up}/splitdns.conf.bak" 2>/dev/null || true
@@ -848,8 +856,8 @@ cmd_update() {
     cp -f "${tmp_up}/splitdns.sh" "$ADDON_DIR/splitdns.sh" && chmod 755 "$ADDON_DIR/splitdns.sh"
     cp -f "${tmp_up}/splitdns_page.asp" "$ADDON_DIR/splitdns_page.asp" && chmod 644 "$ADDON_DIR/splitdns_page.asp"
 
-    mount_ui
-    cmd_apply
+    sh "$ADDON_DIR/splitdns.sh" mount_ui
+    sh "$ADDON_DIR/splitdns.sh" apply
     log "Split DNS updated successfully to latest release."
 }
 
@@ -872,7 +880,10 @@ handle_service_event() {
     case "$evt" in
         *check_update*)
             mkdir -p /www/user
-            cmd_check_update > /www/user/splitdns_update.htm 2>/dev/null || true
+            rm -f /www/user/splitdns_update.htm 2>/dev/null || true
+            local tmp_upd="/tmp/splitdns_update_check_$$.tmp"
+            cmd_check_update > "$tmp_upd" 2>/dev/null || true
+            mv -f "$tmp_upd" /www/user/splitdns_update.htm 2>/dev/null || true
             chmod 644 /www/user/splitdns_update.htm 2>/dev/null || true
             ;;
         *update*)
@@ -890,6 +901,11 @@ handle_service_event() {
             mkdir -p /www/user
             cmd_test_domain "${TEST_DOMAIN_ARG:-lkfl2.nalog.ru}" > /www/user/splitdns_diag.htm 2>/dev/null || true
             chmod 644 /www/user/splitdns_diag.htm 2>/dev/null || true
+            ;;
+        *refresh*)
+            load_config
+            save_config
+            update_status
             ;;
         *apply*) cmd_apply ;;
         *reset*) cmd_reset ;;

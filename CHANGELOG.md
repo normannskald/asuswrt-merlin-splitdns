@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [v1.2.2] — 2026-12-08
+
+### 🇷🇺 Русский
+- **Фикс проверки обновлений**: при недоступности GitHub или отсутствии соединения `cmd_check_update` возвращает явный JSON со статусом `error`, а веб-интерфейс показывает жёлтое предупреждение вместо ошибочного «Установлена актуальная версия» (плюс добавлен поллинг ответа роутера в фоллбэке).
+- **Фикс обновления версии после самообновления**: `cmd_update` запускает `mount_ui` и `apply` уже из новой версии скрипта, а веб-интерфейс автоматически синхронизирует статус версии после обновления с предыдущих релизов без перезапуска `dnsmasq`.
+
+### 🇬🇧 English
+- **Update check fix**: when GitHub or the repository is unreachable, `cmd_check_update` now returns explicit `"status": "error"` JSON and the Web UI displays a yellow warning instead of misleadingly reporting "Up to date" (with polling for the router-side fallback).
+- **Self-update version refresh fix**: `cmd_update` now invokes `mount_ui` and `apply` from the newly installed script, and the Web UI automatically syncs stale post-update status from earlier releases without restarting `dnsmasq`.
+
+---
+
 ## [v1.2.1] — 2026-10-29
 
 ### 🇷🇺 Русский

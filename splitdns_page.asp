@@ -253,7 +253,7 @@
                                                         <a class="hintstyle" href="javascript:void(0);" onclick="showHint('hint_version');"><span data-i18n="lbl_version">Версия аддона</span></a>
                                                     </th>
                                                     <td>
-                                                        <span id="ui_current_version" style="font-weight: bold; color: #FFFFFF;">v1.2.1</span>
+                                                        <span id="ui_current_version" style="font-weight: bold; color: #FFFFFF;">v1.2.2</span>
                                                         <span id="ui_update_badge" class="splitdns-badge" style="display: none;"></span>
                                                         <input type="button" class="button_gen" id="btn_check_update" value="Проверить обновление" data-i18n-val="btn_check_update" onclick="checkAddonUpdate();" style="margin-left: 10px;" />
                                                         <input type="button" class="button_gen" id="btn_do_update" value="Обновить" data-i18n-val="btn_do_update" onclick="runAddonUpdate();" style="margin-left: 6px; display: none;" />
@@ -474,6 +474,7 @@ var SPLITDNS_LANG = {
         btn_do_update: "Обновить",
         update_checking: "Проверка новой версии на GitHub...",
         update_up_to_date: "Установлена актуальная версия",
+        update_check_failed: "Не удалось проверить обновления (репозиторий недоступен или нет соединения с GitHub)",
         update_available_fmt: "Доступна новая версия: v",
         update_in_progress: "Загрузка и установка обновления...",
         sec_profiles: "Профили DNS",
@@ -575,6 +576,7 @@ var SPLITDNS_LANG = {
         btn_do_update: "Update Now",
         update_checking: "Checking GitHub for new version...",
         update_up_to_date: "Up to date",
+        update_check_failed: "Failed to check for updates (repository unavailable or GitHub unreachable)",
         update_available_fmt: "New version available: v",
         update_in_progress: "Downloading and installing update...",
         sec_profiles: "DNS Profiles",
@@ -701,8 +703,10 @@ var customRules = [];
 var dragSrcIndex = null;
 var authStartTs = Date.now();
 var autologoutMinutes = 0;
+var ADDON_VERSION = "1.2.2";
+var statusVersionSynced = false;
 var routerStatus = {
-    version: "1.2.1",
+    version: ADDON_VERSION,
     enabled: 1,
     service_status: "running",
     wan_dns1: "77.88.8.8",
@@ -1567,6 +1571,13 @@ function loadRouterStatus(callback) {
             try {
                 var parsed = JSON.parse(text);
                 if (parsed && typeof parsed === "object") {
+                    if (parsed.version && isNewerVersion(ADDON_VERSION, parsed.version)) {
+                        parsed.version = ADDON_VERSION;
+                        if (!statusVersionSynced) {
+                            statusVersionSynced = true;
+                            submitViaMerlinApi("splitdns_refresh", 0, {}, null, true);
+                        }
+                    }
                     routerStatus = parsed;
                     syncFormWithStatus();
                 }
@@ -1771,47 +1782,76 @@ function checkAddonUpdate() {
     var statusTxt = document.getElementById("ui_update_status_text");
     var badge = document.getElementById("ui_update_badge");
     var btnUp = document.getElementById("btn_do_update");
-    if (statusTxt) statusTxt.textContent = t("update_checking");
+    var current = routerStatus.version || ADDON_VERSION;
+    if (statusTxt) {
+        statusTxt.style.color = "#CCCCCC";
+        statusTxt.textContent = t("update_checking");
+    }
+
+    function applyCheckResult(latest, isOk) {
+        if (isOk && latest) {
+            if (isNewerVersion(latest, current)) {
+                if (badge) {
+                    badge.textContent = "v" + latest;
+                    badge.style.display = "inline-block";
+                }
+                if (btnUp) btnUp.style.display = "inline-block";
+                if (statusTxt) {
+                    statusTxt.style.color = "#98FB98";
+                    statusTxt.textContent = t("update_available_fmt") + latest;
+                }
+            } else {
+                if (badge) badge.style.display = "none";
+                if (btnUp) btnUp.style.display = "none";
+                if (statusTxt) {
+                    statusTxt.style.color = "#CCCCCC";
+                    statusTxt.textContent = t("update_up_to_date") + " (v" + current + ")";
+                }
+            }
+        } else {
+            if (badge) badge.style.display = "none";
+            if (btnUp) btnUp.style.display = "none";
+            if (statusTxt) {
+                statusTxt.style.color = "#FFCC00";
+                statusTxt.textContent = t("update_check_failed");
+            }
+        }
+    }
 
     xhrGet("https://raw.githubusercontent.com/normannskald/asuswrt-merlin-splitdns/main/splitdns.sh", function(err, text) {
         if (!err && text) {
             var m = text.match(/^VERSION="([^"]+)"/m);
             if (m && m[1]) {
-                var latest = m[1];
-                var current = routerStatus.version || "1.2.0";
-                if (isNewerVersion(latest, current)) {
-                    if (badge) {
-                        badge.textContent = "v" + latest;
-                        badge.style.display = "inline-block";
-                    }
-                    if (btnUp) btnUp.style.display = "inline-block";
-                    if (statusTxt) statusTxt.textContent = t("update_available_fmt") + latest;
-                } else {
-                    if (badge) badge.style.display = "none";
-                    if (btnUp) btnUp.style.display = "none";
-                    if (statusTxt) statusTxt.textContent = t("update_up_to_date") + " (v" + current + ")";
-                }
+                applyCheckResult(m[1], true);
                 return;
             }
         }
         submitViaMerlinApi("splitdns_check_update", 0, {}, function() {
-            xhrGet("/user/splitdns_update.htm", function(uErr, uText) {
-                if (!uErr && uText) {
-                    try {
-                        var uObj = JSON.parse(uText);
-                        if (uObj && uObj.update_available) {
-                            if (badge) {
-                                badge.textContent = "v" + uObj.latest_version;
-                                badge.style.display = "inline-block";
+            var attempts = 0;
+            var pollTimer = setInterval(function() {
+                attempts++;
+                xhrGet("/user/splitdns_update.htm", function(uErr, uText) {
+                    if (!uErr && uText) {
+                        try {
+                            var uObj = JSON.parse(uText);
+                            if (uObj && uObj.status === "ok" && uObj.latest_version) {
+                                clearInterval(pollTimer);
+                                applyCheckResult(uObj.latest_version, true);
+                                return;
                             }
-                            if (btnUp) btnUp.style.display = "inline-block";
-                            if (statusTxt) statusTxt.textContent = t("update_available_fmt") + uObj.latest_version;
-                            return;
-                        }
-                    } catch (e) {}
-                }
-                if (statusTxt) statusTxt.textContent = t("update_up_to_date") + " (v" + (routerStatus.version || "1.2.0") + ")";
-            });
+                            if (uObj && uObj.status === "error") {
+                                clearInterval(pollTimer);
+                                applyCheckResult("", false);
+                                return;
+                            }
+                        } catch (e) {}
+                    }
+                    if (attempts >= 15) {
+                        clearInterval(pollTimer);
+                        applyCheckResult("", false);
+                    }
+                });
+            }, 600);
         }, true);
     });
 }
@@ -1833,7 +1873,7 @@ function exportBackupJson() {
 
     var backupPayload = {
         addon: "asuswrt-merlin-splitdns",
-        version: routerStatus.version || "1.2.0",
+        version: routerStatus.version || ADDON_VERSION,
         exported_at: new Date().toISOString(),
         settings: {
             enabled: (en1 && en1.checked) ? 1 : 0

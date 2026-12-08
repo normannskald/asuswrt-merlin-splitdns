@@ -485,7 +485,7 @@ class TestTier1FeatureCoverage(unittest.TestCase):
         self.assertEqual(len(deserialized["rules"]), 1)
 
     def test_version_check_json(self):
-        """Validates that cmd_check_update in splitdns.sh formats and outputs JSON matching update check contract."""
+        """Validates that cmd_check_update, cmd_update, and Web UI update check match the v1.2.2 contract."""
         splitdns_sh_path = os.path.join(PROJECT_ROOT, "splitdns.sh")
         self.assertTrue(os.path.isfile(splitdns_sh_path), f"splitdns.sh not found at {splitdns_sh_path}")
         with open(splitdns_sh_path, "r", encoding="utf-8") as f:
@@ -495,12 +495,38 @@ class TestTier1FeatureCoverage(unittest.TestCase):
         self.assertIsNotNone(match, "cmd_check_update() function definition not found in splitdns.sh")
         func_body = match.group(1)
 
-        printf_match = re.search(r'printf\s+[\'"](\{.*?\})', func_body)
-        self.assertIsNotNone(printf_match, "JSON printf template not found in cmd_check_update")
-        json_template = printf_match.group(1)
+        self.assertNotIn('${rem_ver:-$VERSION}', func_body, "Fallback must not mask unreachable repo as current version")
+
+        printf_matches = re.findall(r'printf\s+[\'"](\{.*?\})', func_body)
+        self.assertGreaterEqual(len(printf_matches), 2, "Expected both ok and error JSON printf templates in cmd_check_update")
+
+        ok_template = next((t for t in printf_matches if '"status": "ok"' in t), None)
+        err_template = next((t for t in printf_matches if '"status": "error"' in t), None)
+        self.assertIsNotNone(ok_template, 'JSON template with "status": "ok" missing in cmd_check_update')
+        self.assertIsNotNone(err_template, 'JSON template with "status": "error" missing in cmd_check_update')
 
         for key in ['"current_version"', '"latest_version"', '"update_available"']:
-            self.assertIn(key, json_template, f"Key {key} missing from cmd_check_update JSON output template")
+            self.assertIn(key, ok_template, f"Key {key} missing from ok JSON output template")
+            self.assertIn(key, err_template, f"Key {key} missing from error JSON output template")
+        self.assertIn('"error"', err_template, 'Key "error" missing from error JSON output template')
+
+        upd_match = re.search(r'cmd_update\(\)\s*\{([\s\S]*?)\n\}', src)
+        self.assertIsNotNone(upd_match, "cmd_update() function definition not found in splitdns.sh")
+        upd_body = upd_match.group(1)
+        self.assertIn('AS_SPLITDNS_UI_PAGE', upd_body)
+        self.assertIn('sh "$ADDON_DIR/splitdns.sh" mount_ui', upd_body)
+        self.assertIn('sh "$ADDON_DIR/splitdns.sh" apply', upd_body)
+
+        self.assertIn('*refresh*)', src, "handle_service_event() must support *refresh* for version sync")
+
+        asp_path = os.path.join(PROJECT_ROOT, "splitdns_page.asp")
+        with open(asp_path, "r", encoding="utf-8") as f:
+            asp_src = f.read()
+
+        self.assertEqual(asp_src.count("update_check_failed:"), 2, "Expected RU and EN translations for update_check_failed")
+        self.assertIn('applyCheckResult', asp_src)
+        self.assertIn('status === "error"', asp_src)
+        self.assertIn('splitdns_refresh', asp_src)
 
     # --- Feature 15 & 16: Documentation & Guides Structure ---
     def test_license_and_readme_structure(self):
