@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [v1.2.4] — 2026-12-11
+
+### 🇷🇺 Русский
+- **Фикс гонки слотов Web UI и `menuTree.js` (`/tmp/addonwebui.lock`)**: `mount_ui()` и `unmount_ui()` переведены на стандартный для аддонов Asuswrt-Merlin общий lock-файл `/tmp/addonwebui.lock` (`flock -x` с атомарным `mkdir`-фоллбэком при отсутствии `flock`), защищающий всю критическую секцию: выбор слота, деплой `.asp`, патчинг `menuTree.js` и bind-mount.
+- **Атомарный захват слота и переиспользование при обновлении**: добавлен атомарный захват слота через `set -C` (`O_CREAT|O_EXCL`) для защиты от аддонов без блокировки, исправлена фоллбэк-функция `am_get_webui_page()` под поведение `/usr/sbin/helper.sh`, обеспечено переиспользование существующего слота `AS_SPLITDNS_UI_PAGE` на месте и переход на PID-уникальный временный файл (`${MENUTREE_TMP}.new.$$`).
+
+### 🇬🇧 English
+- **Web UI slot & `menuTree.js` race condition fix (`/tmp/addonwebui.lock`)**: migrated `mount_ui()` and `unmount_ui()` to the standard Asuswrt-Merlin shared `/tmp/addonwebui.lock` (`flock -x` with an atomic `mkdir` fallback when `flock` is unavailable), wrapping slot allocation, ASP deployment, `menuTree.js` patching, and bind-mount refresh in one critical section.
+- **Atomic slot claiming & in-place upgrade reuse**: added `set -C` (`O_CREAT|O_EXCL`) atomic slot claiming against non-locking addons, aligned fallback `am_get_webui_page()` with `/usr/sbin/helper.sh`, reused existing `AS_SPLITDNS_UI_PAGE` slots in-place during upgrades, and switched `menuTree.js` updates to PID-unique temp files (`${MENUTREE_TMP}.new.$$`).
+
+---
+
 ## [v1.2.3] — 2026-12-08
 
 ### 🇷🇺 Русский

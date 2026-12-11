@@ -7,6 +7,9 @@ import unittest
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 from tests.mock_router import (
     MockRouterEnvironment,
     SplitDnsConfigGenerator,
@@ -624,6 +627,184 @@ class TestTier1FeatureCoverage(unittest.TestCase):
         restart_match = re.search(r'safe_restart_dnsmasq\(\)\s*\{([\s\S]*?)\n\}', sh_content)
         self.assertIsNotNone(restart_match, "safe_restart_dnsmasq() not found in splitdns.sh")
         self.assertIn('SPLITDNS_IN_SERVICE_EVENT', restart_match.group(1))
+
+    def test_v124_standard_addonwebui_lock_and_atomic_slot_mount(self):
+        """Verifies v1.2.4 standard /tmp/addonwebui.lock, set -C claiming, PID temp menuTree, and version parity."""
+        with open(os.path.join(PROJECT_ROOT, "splitdns.sh"), "r", encoding="utf-8") as f:
+            sh_content = f.read()
+        with open(os.path.join(PROJECT_ROOT, "install.sh"), "r", encoding="utf-8") as f:
+            inst_content = f.read()
+        with open(os.path.join(PROJECT_ROOT, "splitdns_page.asp"), "r", encoding="utf-8") as f:
+            asp_content = f.read()
+
+        self.assertIn("/tmp/addonwebui.lock", sh_content)
+        self.assertIn("/tmp/addonwebui.lock", inst_content)
+        self.assertIn("set -C;", sh_content)
+        self.assertIn("${MENUTREE_TMP}.new.$$", sh_content)
+        self.assertIn("AS_SPLITDNS_TAB", sh_content)
+
+        m_sh = re.search(r'^VERSION="([^"]+)"', sh_content, re.MULTILINE)
+        m_in = re.search(r'^VERSION="([^"]+)"', inst_content, re.MULTILINE)
+        m_ui = re.search(r'var\s+ADDON_VERSION\s*=\s*"([^"]+)"', asp_content)
+        self.assertIsNotNone(m_sh)
+        self.assertIsNotNone(m_in)
+        self.assertIsNotNone(m_ui)
+        self.assertEqual(m_sh.group(1), m_in.group(1))
+        self.assertEqual(m_sh.group(1), m_ui.group(1))
+
+        mount_match = re.search(r'mount_ui\(\)\s*\{([\s\S]*?)\n\}', sh_content)
+        self.assertIsNotNone(mount_match)
+        mount_body = mount_match.group(1)
+        idx_lock = mount_body.find("flock -x 9")
+        idx_alloc = mount_body.find("am_get_webui_page")
+        idx_tree = mount_body.find("MENUTREE_TMP")
+        self.assertNotEqual(idx_lock, -1)
+        self.assertLess(idx_lock, idx_alloc, "Slot allocation must happen inside lock")
+        self.assertLess(idx_alloc, idx_tree, "menuTree.js patching must follow slot allocation inside lock")
+
+    def test_v124_parallel_mount_ui_across_occupied_slots(self):
+        """Runs real shell mount_ui concurrently across 0..3 pre-occupied slots."""
+        bash_candidates = [
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\sh.exe",
+        ]
+        git_exe = shutil.which("git")
+        if git_exe:
+            git_root = os.path.dirname(os.path.dirname(os.path.abspath(git_exe)))
+            bash_candidates.insert(0, os.path.join(git_root, "usr", "bin", "sh.exe"))
+            bash_candidates.insert(0, os.path.join(git_root, "usr", "bin", "bash.exe"))
+            bash_candidates.insert(0, os.path.join(git_root, "bin", "bash.exe"))
+        wb = shutil.which("bash")
+        if wb and "system32" not in wb.lower() and "windowsapps" not in wb.lower():
+            bash_candidates.append(wb)
+        bash_exe = next((p for p in bash_candidates if p and os.path.exists(p)), None)
+        if not bash_exe:
+            self.skipTest("Git Bash not available for shell concurrency test")
+
+        def to_posix(win_p):
+            p = os.path.abspath(win_p).replace("\\", "/")
+            if len(p) >= 2 and p[1] == ":":
+                return f"/{p[0].lower()}{p[2:]}"
+            return p
+
+        sample_menu = (
+            'define(function(){\nvar menuTree = {\nlist: [\n'
+            '{ menuName: "WAN", index: "menu_WAN", tab: [\n'
+            '{url: "Advanced_WAN_Content.asp", tabName: "Internet Connection"},\n'
+            '{url: "NULL", tabName: "__INHERIT__"}\n] },\n'
+            '{ menuName: "VPN", index: "menu_VPN", tab: [\n'
+            '{url: "user1.asp", tabName: "AmneziaWG"},\n'
+            '{url: "NULL", tabName: "__INHERIT__"}\n] },\n'
+            '{ menuName: "Administration", index: "menu_Setting", tab: [\n'
+            '{url: "Advanced_System_Content.asp", tabName: "System"},\n'
+            '{url: "NULL", tabName: "__INHERIT__"}\n] }\n'
+            ']\n};\nreturn menuTree;\n});\n'
+        )
+        splitdns_sh_src = os.path.join(PROJECT_ROOT, "splitdns.sh")
+        splitdns_asp_src = os.path.join(PROJECT_ROOT, "splitdns_page.asp")
+        scheduler_sh_src = os.path.abspath(
+            os.path.join(PROJECT_ROOT, "..", "Scheduler (MerlinWRT addon)", "scheduler.sh")
+        )
+        scheduler_asp_src = os.path.abspath(
+            os.path.join(PROJECT_ROOT, "..", "Scheduler (MerlinWRT addon)", "scheduler_page.asp")
+        )
+
+        for occupied in (0, 1, 2, 3):
+            root = tempfile.mkdtemp(prefix="sdns_race_")
+            try:
+                addon_dir = os.path.join(root, "splitdns")
+                www_user = os.path.join(root, "www_user")
+                bin_dir = os.path.join(root, "bin")
+                os.makedirs(addon_dir, exist_ok=True)
+                os.makedirs(www_user, exist_ok=True)
+                os.makedirs(bin_dir, exist_ok=True)
+                shutil.copy2(splitdns_sh_src, os.path.join(addon_dir, "splitdns.sh"))
+                shutil.copy2(splitdns_asp_src, os.path.join(addon_dir, "splitdns_page.asp"))
+
+                menutree = os.path.join(root, "menuTree.js")
+                lockfile = os.path.join(root, "addonwebui.lock")
+                with open(menutree, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(sample_menu)
+
+                for name, body in [
+                    ("nvram", '#!/bin/sh\necho "192.168.50.1"\n'),
+                    ("logger", '#!/bin/sh\nexit 0\n'),
+                    ("pidof", '#!/bin/sh\nexit 1\n'),
+                ]:
+                    p = os.path.join(bin_dir, name)
+                    with open(p, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(body)
+                    os.chmod(p, 0o755)
+
+                for i in range(1, occupied + 1):
+                    with open(os.path.join(www_user, f"user{i}.asp"), "w", encoding="utf-8", newline="\n") as f:
+                        f.write(f"<!-- THIRD_PARTY_{i} -->\n")
+
+                env = os.environ.copy()
+                git_usr = to_posix(os.path.dirname(bash_exe))
+                env["PATH"] = f"{to_posix(bin_dir)}:{git_usr}:{env.get('PATH', '')}"
+                env["SPLITDNS_ADDON_DIR"] = to_posix(addon_dir)
+                env["SPLITDNS_WWW_USER_DIR"] = to_posix(www_user)
+                env["SPLITDNS_MENUTREE_TMP"] = to_posix(menutree)
+                env["SPLITDNS_LOCKFILE"] = to_posix(lockfile)
+
+                if os.path.exists(scheduler_sh_src):
+                    sched_dir = os.path.join(root, "scheduler")
+                    os.makedirs(sched_dir, exist_ok=True)
+                    shutil.copy2(scheduler_sh_src, os.path.join(sched_dir, "scheduler.sh"))
+                    if os.path.exists(scheduler_asp_src):
+                        shutil.copy2(scheduler_asp_src, os.path.join(sched_dir, "scheduler_page.asp"))
+                    env["SCHED_ADDON_DIR"] = to_posix(sched_dir)
+                    env["SCHED_WWW_USER_DIR"] = to_posix(www_user)
+                    env["SCHED_MENUTREE_TMP"] = to_posix(menutree)
+                    env["SCHED_LOCKFILE"] = to_posix(lockfile)
+                    env["SCHED_JFFS_SCRIPTS_DIR"] = to_posix(os.path.join(root, "jffs_scripts"))
+                    env["SCHED_CUSTOM_SETTINGS"] = to_posix(os.path.join(root, "custom_settings.txt"))
+                    env["SCHED_SYSLOG_PATH"] = to_posix(os.path.join(root, "syslog.log"))
+
+                    p1 = subprocess.Popen(
+                        [bash_exe, "-c", f'"{to_posix(os.path.join(addon_dir, "splitdns.sh"))}" mount_ui'],
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                    )
+                    p2 = subprocess.Popen(
+                        [bash_exe, "-c", f'"{to_posix(os.path.join(sched_dir, "scheduler.sh"))}" mount_ui'],
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                    )
+                    _, e1 = p1.communicate(timeout=30)
+                    _, e2 = p2.communicate(timeout=30)
+                    self.assertEqual(p1.returncode, 0, e1)
+                    self.assertEqual(p2.returncode, 0, e2)
+
+                    slots = {}
+                    for idx in range(1, 10):
+                        fp = os.path.join(www_user, f"user{idx}.asp")
+                        if os.path.exists(fp):
+                            with open(fp, "r", encoding="utf-8") as f:
+                                txt = f.read()
+                            if "AS_SPLITDNS_UI_PAGE" in txt:
+                                slots["splitdns"] = f"user{idx}.asp"
+                            elif "AS_SCHEDULER_UI_PAGE" in txt:
+                                slots["scheduler"] = f"user{idx}.asp"
+                    self.assertEqual(set(slots.keys()), {"splitdns", "scheduler"})
+                    self.assertEqual(
+                        set(slots.values()),
+                        {f"user{occupied + 1}.asp", f"user{occupied + 2}.asp"},
+                    )
+                    with open(menutree, "r", encoding="utf-8") as f:
+                        mt = f.read()
+                    self.assertIn(f'{{url: "{slots["splitdns"]}", tabName: "Split DNS"}}', mt)
+                    self.assertIn(f'{{url: "{slots["scheduler"]}"', mt)
+                    self.assertIn("AS_SCHEDULER_TAB", mt)
+                else:
+                    res = subprocess.run(
+                        [bash_exe, "-c", f'"{to_posix(os.path.join(addon_dir, "splitdns.sh"))}" mount_ui'],
+                        env=env, capture_output=True, text=True, encoding="utf-8", timeout=20,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertTrue(os.path.exists(os.path.join(www_user, f"user{occupied + 1}.asp")))
+            finally:
+                shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

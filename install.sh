@@ -8,13 +8,13 @@
 
 set -e
 
-VERSION="1.2.3"
+VERSION="1.2.4"
 GITHUB_REPO="normannskald/asuswrt-merlin-splitdns"
 RAW_URL="https://raw.githubusercontent.com/${GITHUB_REPO}/main"
 ADDON_DIR="/jffs/addons/splitdns"
 SCRIPT_PATH="${ADDON_DIR}/splitdns.sh"
 PAGE_PATH="${ADDON_DIR}/splitdns_page.asp"
-LOCKFILE="/tmp/.splitdns_menutree.lock"
+LOCKFILE="/tmp/addonwebui.lock"
 
 log_info() {
     printf "[INFO] %s\n" "$1"
@@ -118,7 +118,7 @@ DNS_SECONDARY="77.88.8.1"
 CUSTOM_DNS_PRIMARY=""
 CUSTOM_DNS_SECONDARY=""
 SLOT="none"
-VERSION="1.2.3"
+VERSION="1.2.4"
 LAST_UPDATE=""
 EOF
         chmod 644 "${ADDON_DIR}/splitdns.conf"

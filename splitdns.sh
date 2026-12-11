@@ -10,7 +10,11 @@ set -u
 
 # --- Global Paths & Constants ---
 TAG="splitdns"
-ADDON_DIR="/jffs/addons/splitdns"
+ADDON_DIR="${SPLITDNS_ADDON_DIR:-/jffs/addons/splitdns}"
+WWW_USER_DIR="${SPLITDNS_WWW_USER_DIR:-/www/user}"
+MENUTREE_TMP="${SPLITDNS_MENUTREE_TMP:-/tmp/menuTree.js}"
+MENUTREE_WWW="${SPLITDNS_MENUTREE_WWW:-/www/require/modules/menuTree.js}"
+CUSTOM_SETTINGS="${SPLITDNS_CUSTOM_SETTINGS:-/jffs/addons/custom_settings.txt}"
 CONF_FILE="$ADDON_DIR/splitdns.conf"
 RULES_FILE="$ADDON_DIR/rules.json"
 PROFILES_FILE="$ADDON_DIR/profiles.json"
@@ -19,11 +23,12 @@ DNSMASQ_ADD="/jffs/configs/dnsmasq.conf.add"
 POSTCONF_SCRIPT="/jffs/scripts/dnsmasq.postconf"
 SERVICES_START="/jffs/scripts/services-start"
 SERVICE_EVENT="/jffs/scripts/service-event"
-STATUS_FILE="/www/user/splitdns_status.htm"
+STATUS_FILE="$WWW_USER_DIR/splitdns_status.htm"
+CS_FILE="$WWW_USER_DIR/splitdns_cs.htm"
 PAGE_SOURCE="$ADDON_DIR/splitdns_page.asp"
-LOCKFILE="/tmp/.splitdns_menutree.lock"
+LOCKFILE="${SPLITDNS_LOCKFILE:-/tmp/addonwebui.lock}"
 GLOBAL_LOCK="/tmp/.splitdns_lock"
-VERSION="1.2.3"
+VERSION="1.2.4"
 GITHUB_REPO="normannskald/asuswrt-merlin-splitdns"
 RAW_URL="https://raw.githubusercontent.com/${GITHUB_REPO}/main"
 ROUTER_DOT_IP="127.0.1.1"
@@ -39,28 +44,27 @@ SLOT="none"
 RULES_COUNT="0"
 
 # --- Source helper.sh if available, provide fallbacks for offline testing ---
-if [ -f /usr/sbin/helper.sh ]; then
+if [ -f /usr/sbin/helper.sh ] && [ -z "${SPLITDNS_WWW_USER_DIR:-}" ]; then
     . /usr/sbin/helper.sh
 else
     am_get_webui_page() {
+        am_webui_page="none"
         local i=1
         while [ "$i" -le 20 ]; do
-            local p="/www/user/user${i}.asp"
-            if [ ! -f "$p" ]; then
-                am_webui_page="user${i}.asp"
-                return 0
-            fi
-            if [ -n "${1:-}" ] && [ -f "$1" ]; then
-                local m1=$(md5sum "$1" 2>/dev/null | awk '{print $1}')
-                local m2=$(md5sum "$p" 2>/dev/null | awk '{print $1}')
+            local p="${WWW_USER_DIR}/user${i}.asp"
+            if [ -f "$p" ] && [ -n "${1:-}" ] && [ -f "$1" ]; then
+                local m1=$(md5sum < "$1" 2>/dev/null)
+                local m2=$(md5sum < "$p" 2>/dev/null)
                 if [ -n "$m1" ] && [ "$m1" = "$m2" ]; then
                     am_webui_page="user${i}.asp"
                     return 0
                 fi
+            elif [ "$am_webui_page" = "none" ] && [ ! -f "$p" ]; then
+                am_webui_page="user${i}.asp"
             fi
             i=$((i + 1))
         done
-        am_webui_page="none"
+        [ "$am_webui_page" != "none" ] && return 0
         return 1
     }
     pc_delete() {
@@ -70,6 +74,54 @@ else
         echo "$1" >> "$2"
     }
 fi
+
+has_cmd() {
+    if [ -x /usr/bin/which ] || [ -x /bin/which ]; then
+        which "$1" >/dev/null 2>&1
+    else
+        command -v "$1" >/dev/null 2>&1
+    fi
+}
+
+acquire_webui_lock_dir() {
+    local lock_dir="${LOCKFILE}.dir"
+    local tries=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        if [ -f "$lock_dir/pid" ]; then
+            local owner_pid=$(cat "$lock_dir/pid" 2>/dev/null | tr -cd '0-9')
+            if [ -n "$owner_pid" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
+                rm -rf "$lock_dir" 2>/dev/null || true
+                continue
+            fi
+        fi
+        tries=$((tries + 1))
+        if [ "$tries" -ge 300 ]; then
+            log "WARN: Timed out waiting for Web UI lock ($lock_dir); breaking stale lock."
+            rm -rf "$lock_dir" 2>/dev/null || true
+            mkdir "$lock_dir" 2>/dev/null && break
+            return 1
+        fi
+        if has_cmd usleep; then
+            usleep 100000 2>/dev/null || sleep 1
+        else
+            sleep 1
+        fi
+    done
+    printf '%s\n' "$$" > "$lock_dir/pid" 2>/dev/null || true
+    return 0
+}
+
+release_webui_lock_dir() {
+    local lock_dir="${LOCKFILE}.dir"
+    if [ -f "$lock_dir/pid" ]; then
+        local owner_pid=$(cat "$lock_dir/pid" 2>/dev/null | tr -cd '0-9')
+        if [ "$owner_pid" = "$$" ]; then
+            rm -rf "$lock_dir" 2>/dev/null || true
+        fi
+    else
+        rm -rf "$lock_dir" 2>/dev/null || true
+    fi
+}
 
 # --- Logging & Diagnostics ---
 log() {
@@ -420,111 +472,196 @@ safe_restart_dnsmasq() {
 # --- Dynamic Slot Allocation & MenuTree Patching ---
 mount_ui() {
     load_config
-    mkdir -p /www/user
+    mkdir -p "$WWW_USER_DIR" "$(dirname "$LOCKFILE")"
 
-    # 1. Purge any stale Split DNS slots matching unique marker
-    for page in /www/user/user*.asp; do
-        [ -f "$page" ] || continue
-        if grep -q "AS_SPLITDNS_UI_PAGE" "$page" 2>/dev/null; then
-            rm -f "$page"
-        fi
-    done
-
-    # 2. Discover slot via helper.sh
     local page_src="$PAGE_SOURCE"
     if [ ! -f "$page_src" ] && [ -f "./splitdns_page.asp" ]; then
         page_src="./splitdns_page.asp"
     fi
-
-    am_get_webui_page "$page_src"
-    if [ -z "${am_webui_page:-}" ] || [ "$am_webui_page" = "none" ]; then
-        log "ERROR: No available Web UI slots (user1-user20 occupied)."
-        return 1
-    fi
-
-    # 3. Deploy ASP page to allocated slot
-    if [ -f "$page_src" ]; then
-        cp -f "$page_src" "/www/user/$am_webui_page"
-        chmod 644 "/www/user/$am_webui_page"
-    else
-        # Staging placeholder if splitdns_page.asp not yet deployed
-        cat << EOF > "/www/user/$am_webui_page"
+    local placeholder_src=""
+    if [ ! -f "$page_src" ]; then
+        placeholder_src="/tmp/.splitdns_page_placeholder_$$.asp"
+        cat << 'EOF' > "$placeholder_src"
 <!-- AS_SPLITDNS_UI_PAGE -->
 <html><head><title>Split DNS</title></head><body><h1>Split DNS UI Page</h1></body></html>
 EOF
-        chmod 644 "/www/user/$am_webui_page"
+        page_src="$placeholder_src"
     fi
 
-    SLOT="$am_webui_page"
-    save_config
+    local slot_tmp="/tmp/.splitdns_slot_$$"
+    rm -f "$slot_tmp"
 
-    # Helper endpoint to safely read existing custom_settings in Web UI
-    printf '%s' 'SDNSCS<% get_custom_settings(); %>SDNSCS' > /www/user/splitdns_cs.htm 2>/dev/null || true
-    chmod 644 /www/user/splitdns_cs.htm 2>/dev/null || true
-
-    # 4. Mutex-protected MenuTree patching
+    # Critical section: slot discovery/claim, ASP deployment, and menuTree.js patching
+    # serialized via standard /tmp/addonwebui.lock shared across Asuswrt-Merlin addons.
     (
-        if which flock >/dev/null 2>&1; then
+        if has_cmd flock; then
             flock -x 9
+        else
+            acquire_webui_lock_dir || exit 1
+            trap 'release_webui_lock_dir' EXIT INT TERM
         fi
 
-        # Ensure RAM copy exists
-        if [ ! -f /tmp/menuTree.js ] && [ -f /www/require/modules/menuTree.js ]; then
-            cp -f /www/require/modules/menuTree.js /tmp/menuTree.js
+        # 1. Reuse existing Split DNS slot in-place (preserving slot across upgrades & purging duplicates)
+        local existing_slot=""
+        local idx=1
+        while [ "$idx" -le 20 ]; do
+            local cand="$WWW_USER_DIR/user${idx}.asp"
+            if [ -f "$cand" ] && grep -q "AS_SPLITDNS_UI_PAGE" "$cand" 2>/dev/null; then
+                if [ -z "$existing_slot" ]; then
+                    existing_slot="user${idx}.asp"
+                else
+                    rm -f "$cand"
+                fi
+            fi
+            idx=$((idx + 1))
+        done
+
+        # 2. Allocate & atomically claim a slot via O_CREAT|O_EXCL (set -C) if not mounted
+        am_webui_page="none"
+        if [ -n "$existing_slot" ]; then
+            am_webui_page="$existing_slot"
+        else
+            local attempt=0
+            while [ "$attempt" -lt 20 ]; do
+                attempt=$((attempt + 1))
+                am_get_webui_page "$page_src"
+                if [ -z "${am_webui_page:-}" ] || [ "$am_webui_page" = "none" ]; then
+                    log "ERROR: No available Web UI slots (user1-user20 occupied)."
+                    exit 1
+                fi
+                local target_page="$WWW_USER_DIR/$am_webui_page"
+                if [ -f "$target_page" ]; then
+                    if grep -q "AS_SPLITDNS_UI_PAGE" "$target_page" 2>/dev/null; then
+                        break
+                    fi
+                    am_webui_page="none"
+                    continue
+                fi
+                if ( set -C; printf '<!-- AS_SPLITDNS_UI_PAGE -->\n' > "$target_page" ) 2>/dev/null; then
+                    break
+                fi
+                am_webui_page="none"
+            done
         fi
 
-        if [ -f /tmp/menuTree.js ]; then
-            # Remove old tab
-            sed -i '/tabName: "Split DNS"/d' /tmp/menuTree.js
+        if [ -z "${am_webui_page:-}" ] || [ "$am_webui_page" = "none" ]; then
+            log "ERROR: Failed to allocate Web UI slot (user1-user20)."
+            exit 1
+        fi
 
-            # Insert tab into menu_WAN before __INHERIT__
-            awk -v pg="$am_webui_page" '
+        # 3. Deploy ASP page atomically to allocated slot
+        local asp_tmp="$WWW_USER_DIR/.${am_webui_page}.tmp.$$"
+        if cp -f "$page_src" "$asp_tmp" 2>/dev/null; then
+            chmod 644 "$asp_tmp" 2>/dev/null || true
+            mv -f "$asp_tmp" "$WWW_USER_DIR/$am_webui_page"
+        else
+            rm -f "$asp_tmp"
+            exit 1
+        fi
+
+        # 4. Self-heal & patch menuTree.js atomically using a PID-unique temp file
+        if [ ! -s "$MENUTREE_TMP" ] && [ -f "$MENUTREE_WWW" ]; then
+            if [ "$MENUTREE_TMP" = "/tmp/menuTree.js" ]; then
+                umount /www/require/modules/menuTree.js 2>/dev/null || true
+            fi
+            cp -f "$MENUTREE_WWW" "$MENUTREE_TMP"
+        fi
+
+        if [ -f "$MENUTREE_TMP" ]; then
+            local mt_tmp="${MENUTREE_TMP}.new.$$"
+            if awk -v pg="$am_webui_page" '
+                /AS_SPLITDNS_TAB|tabName:[[:space:]]*"Split DNS"/ { next }
                 /index:[[:space:]]*"menu_WAN"/ { in_wan=1 }
                 in_wan && /"NULL"/ && /__INHERIT__/ {
-                    printf "{url: \"%s\", tabName: \"Split DNS\"},\n", pg
+                    printf "{url: \"%s\", tabName: \"Split DNS\"}, /* AS_SPLITDNS_TAB */\n", pg
                     in_wan=0
                 }
                 { print }
-            ' /tmp/menuTree.js > /tmp/menuTree.js.new && mv -f /tmp/menuTree.js.new /tmp/menuTree.js
+            ' "$MENUTREE_TMP" > "$mt_tmp" && [ -s "$mt_tmp" ]; then
+                mv -f "$mt_tmp" "$MENUTREE_TMP"
+                chmod 644 "$MENUTREE_TMP" 2>/dev/null || true
+            else
+                rm -f "$mt_tmp"
+                log "WARN: Failed to patch $MENUTREE_TMP; keeping existing menuTree."
+            fi
 
-            # Remount bind mount
-            umount /www/require/modules/menuTree.js 2>/dev/null || true
-            mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || true
+            if [ "$MENUTREE_TMP" = "/tmp/menuTree.js" ] && [ -f /www/require/modules/menuTree.js ]; then
+                local u_cnt=0
+                while [ "$u_cnt" -lt 5 ] && umount /www/require/modules/menuTree.js 2>/dev/null; do
+                    u_cnt=$((u_cnt + 1))
+                done
+                mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || true
+            fi
         fi
+
+        printf '%s\n' "$am_webui_page" > "$slot_tmp"
     ) 9>"$LOCKFILE"
+    local lock_rc=$?
+
+    [ -n "$placeholder_src" ] && rm -f "$placeholder_src"
+    local mounted_slot=""
+    if [ -f "$slot_tmp" ]; then
+        mounted_slot=$(cat "$slot_tmp" 2>/dev/null | tr -cd 'a-zA-Z0-9.')
+        rm -f "$slot_tmp"
+    fi
+    if [ "$lock_rc" -ne 0 ] || [ -z "$mounted_slot" ] || [ "$mounted_slot" = "none" ]; then
+        return 1
+    fi
+
+    SLOT="$mounted_slot"
+    save_config
+
+    # Helper endpoint to safely read existing custom_settings in Web UI
+    printf '%s' 'SDNSCS<% get_custom_settings(); %>SDNSCS' > "$CS_FILE" 2>/dev/null || true
+    chmod 644 "$CS_FILE" 2>/dev/null || true
 
     update_status
-    log "Web UI mounted on $am_webui_page and menuTree.js patched."
+    log "Web UI mounted on $SLOT and menuTree.js patched."
     return 0
 }
 
 unmount_ui() {
+    mkdir -p "$(dirname "$LOCKFILE")"
     (
-        if which flock >/dev/null 2>&1; then
+        if has_cmd flock; then
             flock -x 9
+        else
+            acquire_webui_lock_dir || exit 1
+            trap 'release_webui_lock_dir' EXIT INT TERM
         fi
 
-        if [ -f /tmp/menuTree.js ]; then
-            sed -i '/tabName: "Split DNS"/d' /tmp/menuTree.js
-            umount /www/require/modules/menuTree.js 2>/dev/null || true
-            mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || true
+        if [ -f "$MENUTREE_TMP" ]; then
+            local mt_tmp="${MENUTREE_TMP}.new.$$"
+            if awk '!/AS_SPLITDNS_TAB|tabName:[[:space:]]*"Split DNS"/' "$MENUTREE_TMP" > "$mt_tmp" && [ -s "$mt_tmp" ]; then
+                mv -f "$mt_tmp" "$MENUTREE_TMP"
+                chmod 644 "$MENUTREE_TMP" 2>/dev/null || true
+            else
+                rm -f "$mt_tmp"
+            fi
+            if [ "$MENUTREE_TMP" = "/tmp/menuTree.js" ] && [ -f /www/require/modules/menuTree.js ]; then
+                local u_cnt=0
+                while [ "$u_cnt" -lt 5 ] && umount /www/require/modules/menuTree.js 2>/dev/null; do
+                    u_cnt=$((u_cnt + 1))
+                done
+                mount -o bind /tmp/menuTree.js /www/require/modules/menuTree.js 2>/dev/null || true
+            fi
         fi
+
+        for page in "$WWW_USER_DIR"/user*.asp; do
+            [ -f "$page" ] || continue
+            if grep -q "AS_SPLITDNS_UI_PAGE" "$page" 2>/dev/null; then
+                rm -f "$page"
+            fi
+        done
     ) 9>"$LOCKFILE"
 
-    for page in /www/user/user*.asp; do
-        [ -f "$page" ] || continue
-        if grep -q "AS_SPLITDNS_UI_PAGE" "$page" 2>/dev/null; then
-            rm -f "$page"
-        fi
-    done
-
-    rm -f "$STATUS_FILE" /www/user/splitdns_cs.htm /www/user/splitdns_diag.htm /www/user/splitdns_update.htm
+    rm -f "$STATUS_FILE" "$CS_FILE" "$WWW_USER_DIR/splitdns_diag.htm" "$WWW_USER_DIR/splitdns_update.htm"
     log "Web UI unmounted cleanly."
 }
 
 # --- Status Generation ---
 update_status() {
-    mkdir -p /www/user
+    mkdir -p "$WWW_USER_DIR"
     local pid=0
     local running="false"
     if which pidof >/dev/null 2>&1; then
@@ -947,6 +1084,9 @@ case "$COMMAND" in
         ;;
     mount_ui)
         mount_ui
+        ;;
+    unmount_ui)
+        unmount_ui
         ;;
     test_domain)
         shift
